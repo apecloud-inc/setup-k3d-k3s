@@ -13,13 +13,19 @@ fi
 
 # Fetch all K3s versions usable for the specified partial version.
 # Even if the version is specific and complete, assume it is possibly partial.
-# 2-3 pages are enough to reach v0 while not depleting the GitHub API limits.
+# GitHub API caps per_page at 100, so loop pages until a short/empty page
+# instead of relying on a fixed page count (k3s has far more than 500 releases).
 versions=""
-for page in 1 2 3 4 5 6 ; do
-  url="${GITHUB_API_URL}/repos/${REPO}/releases?per_page=999&page=${page}"
+for page in $(seq 1 20) ; do
+  url="${GITHUB_API_URL}/repos/${REPO}/releases?per_page=100&page=${page}"
   releases=$(curl --silent --fail --location "${authz[@]-}" "$url")
+  count=$(jq <<< "$releases" 'length')
   versions+=$(jq <<< "$releases" '.[] | select(.prerelease==false) | .tag_name')
   versions+=$'\n'
+  # Stop once we reach the last (short or empty) page.
+  if [[ "$count" -lt 100 ]]; then
+    break
+  fi
 done
 versions_sorted=$(sort <<< "$versions" --field-separator=- --key=1,1rV --key=2,2rV)
 
