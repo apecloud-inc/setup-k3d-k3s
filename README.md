@@ -87,6 +87,12 @@ The `k3d-` prefix is enforced by K3d and cannot be disabled.
 Additional args to pass to K3d.
 See `k3d cluster create --help` for available flags.
 
+If a port is already in use, the action logs available socket and Docker
+port information. When K3d confirms rollback, the action retries cluster
+creation up to twice, waiting 5 seconds and then 10 seconds. Each attempt
+uses the same port mappings. If the conflict persists, check the runner
+logs to identify the process or container holding the port.
+
 
 ### `github-token`
 

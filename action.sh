@@ -89,9 +89,48 @@ if command -v k3d &> /dev/null; then
   k3d cluster delete --all
 fi
 
+diagnose_port_conflict() {
+  echo 'Listening sockets on the runner:'
+  if command -v ss >/dev/null; then
+    sudo -n ss -ltnup 2>/dev/null || ss -ltnup || true
+  fi
+  echo 'Running containers and published ports:'
+  docker ps --format 'table {{.Names}}\t{{.Ports}}' || true
+}
+
+create_cluster() (
+  # Keep logs streaming and inspect only the current attempt.
+  set -o pipefail
+  log=$(mktemp)
+  trap 'rm -f "$log"' EXIT
+  for attempt in 1 2 3; do
+    if k3d cluster create "$@" 2>&1 | tee "$log"; then
+      exit 0
+    else
+      status=$?
+    fi
+    if ! grep -Eqi 'address already in use|port is already allocated' "$log"; then
+      exit "$status"
+    fi
+
+    echo "::warning::Port conflict during k3d cluster creation (attempt $attempt/3)."
+    diagnose_port_conflict
+    if [[ $attempt == 3 ]]; then
+      exit "$status"
+    fi
+    if ! grep -Fqi 'all changes have been rolled back' "$log"; then
+      echo 'Skipping retry because k3d did not confirm rollback.'
+      exit "$status"
+    fi
+    delay=$((attempt * 5))
+    echo "Retrying cluster creation in ${delay}s..."
+    sleep "$delay"
+  done
+)
+
 # Start a cluster. It takes 20 seconds usually.
 if [[ -z "${SKIP_CREATION}" ]]; then
-  k3d cluster create ${K3D_NAME:-} --wait --image=rancher/k3s:"${K3S//+/-}" ${K3D_ARGS:-}
+  create_cluster ${K3D_NAME:-} --wait --image=rancher/k3s:"${K3S//+/-}" ${K3D_ARGS:-}
 else
   echo "Skipping the cluster creation. The cluster can be not fully ready yet."
 fi
