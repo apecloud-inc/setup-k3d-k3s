@@ -98,13 +98,51 @@ diagnose_port_conflict() {
   docker ps --format 'table {{.Names}}\t{{.Ports}}' || true
 }
 
+runner_proxy_on_443() {
+  command -v ss >/dev/null || return 1
+  { sudo -n ss -H -ltnp 'sport = :443' 2>/dev/null || ss -H -ltnp 'sport = :443'; } |
+    grep -E ' 127\.0\.0\.2:443[[:space:]].*"outbound-proxy"' >/dev/null
+}
+
 create_cluster() (
   # Keep logs streaming and inspect only the current attempt.
   set -o pipefail
   log=$(mktemp)
-  trap 'rm -f "$log"' EXIT
+  network_id=''
+  cleanup() {
+    rm -f "$log"
+    if [[ -n $network_id ]]; then
+      docker network rm "$network_id" || echo '::warning::Could not remove the temporary k3d network.'
+    fi
+  }
+  trap cleanup EXIT
+
+  args=("$@")
+  mapping='443:443@loadbalancer'
+  port_index=''
+  for i in "${!args[@]}"; do
+    case "${args[i]}" in
+      --network|--network=*|--subnet|--subnet=*|--config|--config=*|-c|-c=*) port_index=''; break ;;
+      -p|--port) if [[ ${args[i+1]:-} == "$mapping" ]]; then port_index=$((i+1)); fi ;;
+    esac
+  done
+
   for attempt in 1 2 3; do
-    if k3d cluster create "$@" 2>&1 | tee "$log"; then
+    if [[ -n $port_index && -z $network_id ]] && runner_proxy_on_443; then
+      # CoreDNS routes host.k3d.internal to this bridge. Keep localhost usable too.
+      network="k3d-https-${log##*.}"
+      network_id=$(docker network create --driver bridge "$network")
+      gateway=$(docker network inspect --format '{{(index .IPAM.Config 0).Gateway}}' "$network_id")
+      if [[ ! $gateway =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+        echo '::error::Could not determine the Docker bridge IPv4 gateway.'
+        exit 1
+      fi
+      echo "outbound-proxy owns 127.0.0.2:443. Publishing HTTPS on $gateway and 127.0.0.1 via $network."
+      args=("${args[@]:0:port_index}" "$gateway:$mapping" -p "127.0.0.1:$mapping"
+            "${args[@]:port_index+1}" --network "$network")
+    fi
+    if k3d cluster create "${args[@]}" 2>&1 | tee "$log"; then
+      network_id='' # The running cluster still needs the bridge.
       exit 0
     else
       status=$?

@@ -15,15 +15,33 @@ sort() { cat; } # Single release fixture, including on macOS without GNU sort.
 kubectl() { echo ready >&2; }
 sleep() { echo "pause $1"; }
 sudo() { return 1; }
-ss() { echo listeners; }
-docker() { echo containers; }
+ss() {
+  if [[ $scenario == proxy* ]]; then
+    echo 'LISTEN 0 4096 127.0.0.2:443 0.0.0.0:* users:(("outbound-proxy",pid=2165,fd=4))'
+  else
+    echo listeners
+  fi
+}
+docker() {
+  case "$1 $2" in
+    'network create') echo "network-created" >&2; echo test-network-id ;;
+    'network inspect') echo 172.29.0.1 ;;
+    'network rm') echo "removed $3" ;;
+    *) echo containers ;;
+  esac
+}
 k3d() {
   case "$1 ${2:-}" in
     'cluster delete') echo cleanup ;;
     'cluster create')
       echo "create $*"
       case "$scenario" in
-        success) return 0 ;;
+        success|proxy_custom) return 0 ;;
+        proxy*)
+          if [[ "$*" == *'-p 172.29.0.1:443:443@loadbalancer -p 127.0.0.1:443:443@loadbalancer -p 80:80@loadbalancer --agents 3 --network k3d-'* ]]; then
+            if [[ $scenario == proxy_failure ]]; then return 9; fi
+            return 0
+          fi ;;
         transient) if [[ -s "$attempted" ]]; then return 0; fi ;;
         mixed) if [[ -s "$attempted" ]]; then echo 'image pull failed' >&2; return 8; fi ;;
         unrelated) echo 'image pull failed' >&2; return 7 ;;
@@ -65,3 +83,20 @@ check persistent 7 3 3 0
 check incomplete 7 1 1 0
 check unrelated  7 1 0 0
 check mixed      8 2 1 0
+
+K3D_ARGS="$K3D_ARGS --network existing" check proxy_custom 0 1 0 1
+K3D_ARGS='-p 127.0.0.1:443:443@loadbalancer' check proxy_custom 0 1 0 1
+
+for scenario in proxy proxy_failure; do
+  status=0
+  output=$(bash action.sh 2>&1) || status=$?
+  echo "$output"
+  [[ $(grep -c '^create ' <<< "$output") == 1 ]]
+  [[ $(grep -xc network-created <<< "$output") == 1 ]]
+  if [[ $scenario == proxy ]]; then
+    [[ $status == 0 && $output != *'removed '* && $output == *ready* ]]
+  else
+    [[ $status == 9 && $output == *'removed test-network-id'* ]]
+  fi
+  echo "PASS $scenario"
+done

@@ -87,11 +87,19 @@ The `k3d-` prefix is enforced by K3d and cannot be disabled.
 Additional args to pass to K3d.
 See `k3d cluster create --help` for available flags.
 
+When `outbound-proxy` listens on `127.0.0.2:443`, the action publishes
+`-p 443:443@loadbalancer` on the Docker bridge gateway and `127.0.0.1`
+only. This keeps HTTPS available to cluster workloads and local clients.
+Other runner interfaces will not serve HTTPS. Explicit host IPs and custom
+network, subnet or config flags opt out of this adjustment.
+
+The action creates a dedicated bridge for this case and logs its name.
+On persistent runners, remove that external network with `docker network rm`
+after deleting the cluster. Failed creation triggers automatic bridge cleanup.
+
 If a port is already in use, the action logs available socket and Docker
 port information. When K3d confirms rollback, the action retries cluster
-creation up to twice, waiting 5 seconds and then 10 seconds. Each attempt
-uses the same port mappings. If the conflict persists, check the runner
-logs to identify the process or container holding the port.
+creation up to twice, waiting 5 seconds and then 10 seconds.
 
 
 ### `github-token`
