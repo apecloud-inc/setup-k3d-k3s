@@ -11,6 +11,22 @@ else
   authz=()
 fi
 
+# Discard partial responses before retrying, especially for the installer.
+download() {
+  local attempt body status
+  for attempt in 1 2 3; do
+    if body=$(curl --silent --show-error --fail --location "$@"); then
+      printf '%s\n' "$body"
+      return 0
+    else
+      status=$?
+    fi
+    echo "curl attempt $attempt/3 failed (exit $status)" >&2
+    if [[ $attempt != 3 ]]; then sleep "$attempt"; fi
+  done
+  return "$status"
+}
+
 # Fetch all K3s versions usable for the specified partial version.
 # Even if the version is specific and complete, assume it is possibly partial.
 # GitHub API caps per_page at 100, so loop pages until a short/empty page
@@ -18,7 +34,7 @@ fi
 versions=""
 for page in $(seq 1 20) ; do
   url="${GITHUB_API_URL}/repos/${REPO}/releases?per_page=100&page=${page}"
-  releases=$(curl --silent --fail --location "${authz[@]-}" "$url")
+  releases=$(download "${authz[@]}" "$url")
   count=$(jq <<< "$releases" 'length')
   versions+=$(jq <<< "$releases" '.[] | select(.prerelease==false) | .tag_name')
   versions+=$'\n'
@@ -69,8 +85,8 @@ K8S=${K3S%%+*}
 if [[ "${K3D_TAG:-}" == "latest" ]]; then
   K3D_TAG=""
 fi
-curl --silent --fail https://raw.githubusercontent.com/rancher/k3d/main/install.sh \
-  | TAG=${K3D_TAG:-} bash
+installer=$(download https://raw.githubusercontent.com/rancher/k3d/main/install.sh)
+TAG=${K3D_TAG:-} bash <<< "$installer"
 k3d --version
 K3D=$(k3d --version | grep -Po 'k3d version \K(v[\S]+)' || true )
 
@@ -82,12 +98,18 @@ echo "k3d-version=${K3D}" >> $GITHUB_OUTPUT
 echo "k3s-version=${K3S}" >> $GITHUB_OUTPUT
 echo "k8s-version=${K8S}" >> $GITHUB_OUTPUT
 
-if command -v k3d &> /dev/null; then
-  echo "k3d is already installed"
-  echo "Removing k3d..."
-  # Remove k3d
-  k3d cluster delete --all
-fi
+remove_existing_cluster() {
+  local name=${K3D_NAME:-k3s-default} clusters
+  # A config file can supply its own name. Never guess which cluster to delete.
+  if [[ -z ${K3D_NAME:-} && ${K3D_ARGS:-} =~ (^|[[:space:]])(-c|--config)(=|[[:space:]]) ]]; then
+    return 0
+  fi
+  clusters=$(k3d cluster list -o json)
+  if jq -e --arg name "$name" 'any(.[]?; .name == $name)' <<< "$clusters" >/dev/null; then
+    echo "Removing existing cluster $name"
+    k3d cluster delete "$name"
+  fi
+}
 
 diagnose_port_conflict() {
   echo 'Listening sockets on the runner:'
@@ -168,6 +190,7 @@ create_cluster() (
 
 # Start a cluster. It takes 20 seconds usually.
 if [[ -z "${SKIP_CREATION}" ]]; then
+  remove_existing_cluster
   create_cluster ${K3D_NAME:-} --wait --image=rancher/k3s:"${K3S//+/-}" ${K3D_ARGS:-}
 else
   echo "Skipping the cluster creation. The cluster can be not fully ready yet."
@@ -177,8 +200,16 @@ fi
 # we need to wait until the cluster is fully ready before starting the tests.
 if [[ -z "${SKIP_CREATION}" && -z "${SKIP_READINESS}" ]]; then
   echo "::group::Waiting for cluster readiness"
-  while ! kubectl get serviceaccount default >/dev/null; do sleep 1; done
-  echo "::endgroup::"
+  if timeout 120s bash -c 'until kubectl get serviceaccount default -n default >/dev/null; do sleep 1; done'; then
+    echo "::endgroup::"
+  else
+    status=$?
+    echo "::endgroup::"
+    if [[ $status == 124 ]]; then
+      echo '::error::Timed out after 120 seconds waiting for ServiceAccount default in namespace default.'
+    fi
+    exit "$status"
+  fi
 else
   echo "Skipping the readiness wait. The cluster can be not fully ready yet."
 fi

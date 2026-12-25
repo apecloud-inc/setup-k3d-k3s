@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v3
+      - name: Check downloads, cluster cleanup and readiness
+        run: bash tests/setup.sh
       - name: Check cluster creation retries
         run: bash tests/port-conflict.sh
       - uses: ./  # normally: nolar/setup-k3d-k3s@v1

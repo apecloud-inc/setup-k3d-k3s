@@ -75,8 +75,10 @@ By default (i.e. if no value is provided), the latest version is used.
 
 A name of the cluster to be created.
 
-By default (i.e. if no value is provided), K3d/K3s define their own name.
-Usually it is `k3d-k3s-default`.
+Before creation, the action deletes an existing cluster with the requested
+name only. The default cluster name is `k3s-default`. If a config file
+supplies the name and `k3d-name` is omitted, the action skips cleanup.
+Setting `skip-creation` also skips cleanup.
 
 Note: the name should not include the `k3d-` prefix, but must be used with it.
 The `k3d-` prefix is enforced by K3d and cannot be disabled.
@@ -107,6 +109,8 @@ creation up to twice, waiting 5 seconds and then 10 seconds.
 A token for GitHub API, which is used to avoid rate limiting.
 
 The API is used to fetch the releases from the K3s repository.
+The action makes up to three attempts per release page and for the K3d
+installer download, discarding partial responses between attempts.
 
 By default, or if it is empty, then the API is accessed anonymously,
 which implies the limit of approximately 60 requests / 1 hour / 1 worker.
@@ -134,8 +138,9 @@ By default (`false`), the cluster is created.
 Whether to return from the action as soon as possible,
 possibly providing a cluster that is only partially ready.
 
-By default (`false`), the readiness is awaited by checking for some preselected
-resources to appear (e.g., for a service account named "default").
+By default (`false`), after K3d finishes creating the cluster, the action
+waits up to 120 seconds for the `default` service account in the `default`
+namespace. The action fails if the wait times out.
 
 
 ## Outputs

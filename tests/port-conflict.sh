@@ -32,7 +32,8 @@ docker() {
 }
 k3d() {
   case "$1 ${2:-}" in
-    'cluster delete') echo cleanup ;;
+    'cluster list') echo '[{"name":"other"},{"name":"kbcloud"}]' ;;
+    'cluster delete') [[ $3 == kbcloud ]] || return 1; echo cleanup ;;
     'cluster create')
       echo "create $*"
       case "$scenario" in
